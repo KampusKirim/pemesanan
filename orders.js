@@ -164,8 +164,12 @@ const KampusOrders = (() => {
   const localCode = order => 'KK-' + order.id.slice(0, 8).toUpperCase();
   const orderStatus = {
     draft: 'Draft',
-    opened: 'WhatsApp dibuka',
-    sent: 'Saya menandai sudah dikirim',
+    opened: 'Menunggu admin',
+    sent: 'Menunggu admin',
+    accepted: 'Diterima admin',
+    in_progress: 'Dalam proses',
+    completed: 'Selesai',
+    cancelled: 'Dibatalkan',
   };
 
   function summary(order, quote) {

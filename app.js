@@ -57,6 +57,9 @@ const DELIVERY_ROUNDING = 500;
     ['riwayat', 'list', 'Pesanan Saya'],
     ['bantuan', 'help', 'Bantuan'],
   ];
+  let authReturnRoute = '';
+  let adminFilter = 'all';
+  const proofFiles = new Map();
   const mapPoints = {
     pickup: { label: 'Titik jemput', glyph: 'J', color: '#167553', border: '#104c38' },
     destination: { label: 'Titik antar', glyph: 'A', color: '#b42335', border: '#7c1625' },
@@ -76,6 +79,15 @@ const DELIVERY_ROUNDING = 500;
   function go(route) {
     if (location.hash === '#' + route) render();
     else location.hash = route;
+  }
+
+  function navigationItems() {
+    const auth = KampusDatabase.getAuthState();
+    return [
+      ...navigation,
+      ...(auth.user ? [['akun', 'user', 'Akun']] : [['akun', 'user', 'Masuk / Daftar']]),
+      ...(auth.isAdmin ? [['admin', 'list', 'Admin']] : []),
+    ];
   }
 
   function showToast(text) {
@@ -528,6 +540,220 @@ const DELIVERY_ROUNDING = 500;
       `<section class="picker" aria-label="Pilihan layanan">${cards()}</section>`;
   }
 
+  function authView(mode = 'login') {
+    const registering = mode === 'register';
+    page.innerHTML = heading(registering ? 'Buat akun KampusKirim' : 'Masuk ke KampusKirim',
+      registering ? 'Buat akun agar pesanan dan statusnya tersimpan di akunmu.' : 'Masuk untuk melihat status dan riwayat pesananmu.') +
+      `<div class="auth-layout">
+        <form class="surface auth-card" id="auth-form" novalidate>
+          ${registering ? `<label class="field-label" for="auth-name">Nama lengkap</label>
+            <input id="auth-name" name="fullName" autocomplete="name" required minlength="2" placeholder="Nama lengkap">` : ''}
+          <label class="field-label" for="auth-email">Email</label>
+          <input id="auth-email" name="email" type="email" autocomplete="email" required placeholder="nama@email.com">
+          <label class="field-label" for="auth-password">Password</label>
+          <input id="auth-password" name="password" type="password" autocomplete="${registering ? 'new-password' : 'current-password'}" required minlength="6" placeholder="Minimal 6 karakter">
+          <p class="auth-error" id="auth-error" role="alert" hidden></p>
+          <button class="button button-primary" id="auth-submit" type="submit">${registering ? 'Daftar' : 'Masuk'}</button>
+          <p class="auth-switch">${registering ? 'Sudah punya akun?' : 'Belum punya akun?'}
+            <a href="#${registering ? 'login' : 'register'}">${registering ? 'Masuk' : 'Daftar sekarang'}</a>
+          </p>
+          ${registering ? '<p class="auth-note">Akun admin juga dibuat melalui pendaftaran ini. Pemilik project harus memberi role admin di Supabase; pendaftaran publik tidak otomatis memberi akses admin.</p>' : ''}
+        </form>
+      </div>`;
+
+    const form = element('auth-form');
+    const errorNode = element('auth-error');
+    const button = element('auth-submit');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      errorNode.hidden = true;
+      const data = new FormData(form);
+      const email = String(data.get('email') || '').trim();
+      const password = String(data.get('password') || '');
+      button.disabled = true;
+      button.textContent = registering ? 'Membuat akun…' : 'Memeriksa akun…';
+      try {
+        if (registering) {
+          const result = await KampusDatabase.signUp(email, password, String(data.get('fullName') || ''));
+          if (!result.signedIn) {
+            errorNode.textContent = 'Akun berhasil dibuat. Periksa email untuk konfirmasi, lalu masuk di halaman ini.';
+            errorNode.classList.add('auth-success');
+            errorNode.hidden = false;
+            button.disabled = false;
+            button.textContent = 'Daftar';
+            return;
+          }
+          await KampusDatabase.refreshAdminState();
+          showToast('Akun berhasil dibuat.');
+        } else {
+          await KampusDatabase.signIn(email, password);
+          showToast('Berhasil masuk.');
+        }
+        const auth = KampusDatabase.getAuthState();
+        const nextRoute = authReturnRoute || (auth.isAdmin ? 'admin' : 'riwayat');
+        authReturnRoute = '';
+        renderNavigationOnly();
+        go(nextRoute);
+      } catch (error) {
+        errorNode.textContent = error.message || 'Tidak dapat memproses akun. Coba lagi.';
+        errorNode.classList.remove('auth-success');
+        errorNode.hidden = false;
+        button.disabled = false;
+        button.textContent = registering ? 'Daftar' : 'Masuk';
+      }
+    });
+  }
+
+  function renderNavigationOnly() {
+    const [route] = location.hash.slice(1).split('/');
+    const section = ['form', 'review', 'whatsapp', 'pesan'].includes(route) ? 'pesan' : route;
+    element('navigation').innerHTML = navigationItems().map(([link, glyph, label]) =>
+      `<a href="#${link}" ${link === section ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${label}</span></a>`).join('');
+  }
+
+  function accountView() {
+    const auth = KampusDatabase.getAuthState();
+    if (!auth.user) {
+      authView('login');
+      return;
+    }
+    const fullName = auth.user.user_metadata?.full_name || 'Pengguna KampusKirim';
+    page.innerHTML = heading('Akun saya', 'Kelola sesi masuk dan akses KampusKirim.') +
+      `<section class="surface account-card">
+        <span class="icon-tile green large">${icon('user')}</span>
+        <h2>${escape(fullName)}</h2>
+        <p>${escape(auth.user.email || '')}</p>
+        <p class="account-role">${auth.isAdmin ? 'Admin KampusKirim' : 'Akun pelanggan'}</p>
+        ${auth.error ? notice('Skema autentikasi belum lengkap di Supabase. Jalankan migrasi KampusKirim yang terbaru untuk mengaktifkan pemeriksaan role.', 'info') : ''}
+        <div class="actions">
+          ${auth.isAdmin ? '<a class="button button-primary" href="#admin">Buka panel admin</a>' : ''}
+          <button class="button button-outline" id="sign-out" type="button">Keluar</button>
+        </div>
+      </section>`;
+  }
+
+  function adminStatusGroup(status) {
+    if (['opened', 'sent'].includes(status)) return 'new';
+    if (['accepted', 'in_progress'].includes(status)) return 'progress';
+    return status;
+  }
+
+  function adminOrderCard(order) {
+    const service = services[order.service] || { name: 'Pesanan', color: 'blue', icon: 'box' };
+    const values = order.values || {};
+    const items = values.parcel || (order.items || []).map(item => item.name).filter(Boolean).join(', ');
+    const routeRows = [
+      ['Jemput', values.pickup || '—'], ['Antar', values.destination || '—'],
+      ['Detail', items || '—'], ['Telepon', values.phone || '—'],
+    ];
+    let action = '';
+    if (['opened', 'sent'].includes(order.status)) {
+      action = `<button class="button button-primary" type="button" data-admin-next="accepted" data-order-id="${order.id}">Terima pesanan</button>`;
+    } else if (order.status === 'accepted') {
+      action = `<button class="button button-primary" type="button" data-admin-next="in_progress" data-order-id="${order.id}">Mulai proses</button>`;
+    } else if (order.status === 'in_progress') {
+      action = `<div class="proof-actions">
+        <label class="button button-outline proof-picker" for="proof-file-${order.id}">Ambil foto bukti
+          <input id="proof-file-${order.id}" data-proof-input="${order.id}" type="file" accept="image/*" capture="environment">
+        </label>
+        <img class="proof-preview" id="proof-preview-${order.id}" alt="Pratinjau foto bukti" hidden>
+        <button class="button button-primary" type="button" data-complete-order="${order.id}" disabled>Foto &amp; selesaikan</button>
+      </div>`;
+    } else if (order.status === 'completed' && order.deliveryProofPath) {
+      action = `<button class="button button-outline" type="button" data-view-proof="${order.id}" data-proof-path="${escape(order.deliveryProofPath)}">Lihat foto bukti</button>
+        <div class="proof-result" id="proof-result-${order.id}"></div>`;
+    }
+    return `<article class="surface admin-order-card" data-order-group="${adminStatusGroup(order.status)}">
+      <div class="admin-order-top">
+        <div><p class="history-meta">${localCode(order)} · ${escape(formatDate(order.createdAt))}</p><h2>${escape(service.name)}</h2></div>
+        ${badge(order)}
+      </div>
+      <p class="admin-customer"><strong>${escape(values.customer || 'Nama belum tersedia')}</strong><span>${escape(values.phone || '')}</span></p>
+      <dl class="admin-order-details">${routeRows.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>
+      ${values.note ? `<p class="admin-note"><strong>Catatan:</strong> ${escape(values.note)}</p>` : ''}
+      ${action ? `<div class="admin-order-actions">${action}</div>` : ''}
+    </article>`;
+  }
+
+  async function adminDashboardView() {
+    page.innerHTML = heading('Pesanan masuk', 'Pantau pesanan pelanggan dan perbarui status pengantaran.') +
+      '<div class="surface empty"><p>Memuat pesanan…</p></div>';
+    for (const pending of proofFiles.values()) {
+      if (pending.previewUrl) URL.revokeObjectURL(pending.previewUrl);
+    }
+    proofFiles.clear();
+    try {
+      const isAdmin = await KampusDatabase.refreshAdminState();
+      if (!isAdmin) {
+        const auth = KampusDatabase.getAuthState();
+        page.innerHTML = heading('Panel admin', 'Halaman ini hanya untuk akun yang diberi akses admin.') +
+          (auth.error ? notice('Jalankan migrasi database KampusKirim terlebih dahulu. Setelah itu, pemilik project perlu menetapkan akun admin melalui SQL Editor.', 'info') : notice('Akun ini belum memiliki role admin. Minta pemilik project menambahkan role admin untuk email akunmu.', 'info')) +
+          '<a class="button button-outline" href="#akun">Kembali ke akun</a>';
+        return;
+      }
+      const orders = await KampusDatabase.listOrders();
+      const counts = {
+        all: orders.length,
+        new: orders.filter(order => adminStatusGroup(order.status) === 'new').length,
+        progress: orders.filter(order => adminStatusGroup(order.status) === 'progress').length,
+        completed: orders.filter(order => order.status === 'completed').length,
+        cancelled: orders.filter(order => order.status === 'cancelled').length,
+      };
+      const tabs = [
+        ['all', 'Semua'], ['new', 'Belum diproses'], ['progress', 'Dalam proses'],
+        ['completed', 'Selesai'], ['cancelled', 'Dibatalkan'],
+      ];
+      const filtered = orders.filter(order => adminFilter === 'all' || adminStatusGroup(order.status) === adminFilter);
+      page.innerHTML = heading('Pesanan masuk', 'Kelola pesanan pelanggan dan bukti pengantaran.') +
+        `<div class="admin-summary">${tabs.map(([key, label]) => `<button type="button" class="admin-tab ${adminFilter === key ? 'is-active' : ''}" data-admin-filter="${key}"><span>${label}</span><strong>${counts[key]}</strong></button>`).join('')}</div>
+        <div class="admin-order-list">${filtered.length ? filtered.map(adminOrderCard).join('') : `<div class="surface empty"><span class="icon-tile green large">${icon('box')}</span><h2>Belum ada pesanan di kategori ini.</h2><p>Pesanan baru akan muncul setelah pelanggan mengirim permintaan.</p></div>`}</div>`;
+    } catch (error) {
+      page.innerHTML = heading('Pesanan belum dapat dimuat', 'Periksa koneksi Supabase dan migrasi database KampusKirim.') +
+        notice(escape(error.message || 'Terjadi kesalahan saat mengambil pesanan.'), 'info');
+    }
+  }
+
+  async function compressProofPhoto(file) {
+    if (!file?.type?.startsWith('image/')) throw new Error('Pilih gambar dari kamera atau galeri.');
+    if (!('createImageBitmap' in window)) throw new Error('Browser ini belum mendukung kompresi foto. Coba browser terbaru.');
+    const bitmap = await createImageBitmap(file);
+    const maxSide = 1600;
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.78));
+    if (!blob) throw new Error('Foto tidak dapat diproses. Coba ambil foto lagi.');
+    return new File([blob], 'delivery-proof.jpg', { type: 'image/jpeg', lastModified: Date.now() });
+  }
+
+  async function showDeliveryProof(orderId, path, button) {
+    const container = element('proof-result-' + orderId);
+    if (!container) return;
+    button.disabled = true;
+    button.textContent = 'Membuka foto…';
+    try {
+      const url = await KampusDatabase.proofUrl(path);
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'Buka foto ukuran penuh';
+      const image = document.createElement('img');
+      image.className = 'proof-image';
+      image.src = url;
+      image.alt = 'Foto bukti pesanan ' + localCode({ id: orderId });
+      container.replaceChildren(image, link);
+      button.hidden = true;
+    } catch (error) {
+      button.disabled = false;
+      button.textContent = 'Coba buka foto lagi';
+      showToast(error.message || 'Foto bukti tidak dapat dibuka.');
+    }
+  }
+
   function progress(current) {
     return `<ol class="progress" aria-label="Langkah pemesanan">
       <li class="${current === 1 ? 'current' : 'complete'}" ${current === 1 ? 'aria-current="step"' : ''}><span>${current === 1 ? '1' : icon('check')}</span> Isi detail</li>
@@ -755,7 +981,7 @@ const DELIVERY_ROUNDING = 500;
       }
     });
     confirm.addEventListener('change', () => { launch.disabled = !canOrder || !confirm.checked; });
-    element('review-form').addEventListener('submit', event => {
+    element('review-form').addEventListener('submit', async event => {
       event.preventDefault();
       const admin = admins.find(item => item.number === adminSelect.value);
       if (!admin || !confirm.checked || !canOrder) return;
@@ -770,12 +996,24 @@ const DELIVERY_ROUNDING = 500;
         openedAt: new Date().toISOString(),
         markedSentAt: markedSent ? order.markedSentAt : undefined,
       };
-      persist(prepared);
-      KampusDatabase.saveOrder(prepared).then(result => {
-        if (result.configured && result.saved) showToast('Pesanan tersimpan di database.');
-      }).catch(() => showToast('Database tidak dapat dijangkau. Pesanan tetap siap dikirim lewat WhatsApp.'));
-      window.open(chatUrl(admin, prepared.message), '_blank', 'noopener,noreferrer');
-      go('whatsapp/' + order.id);
+      const chatWindow = window.open('about:blank', '_blank');
+      launch.disabled = true;
+      launch.textContent = 'Menyimpan pesanan…';
+      try {
+        const result = await KampusDatabase.saveOrder(prepared);
+        if (!result.saved) throw new Error('Pesanan belum dapat disimpan online. Coba lagi.');
+        persist(prepared);
+        if (chatWindow) {
+          chatWindow.opener = null;
+          chatWindow.location.replace(chatUrl(admin, prepared.message));
+        }
+        go('whatsapp/' + order.id);
+      } catch (error) {
+        chatWindow?.close();
+        launch.disabled = false;
+        launch.innerHTML = `${icon('whatsapp')} Pesan via WhatsApp`;
+        showToast(error.message || 'Pesanan belum tersimpan. Periksa koneksi dan coba lagi.');
+      }
     });
   }
 
@@ -808,23 +1046,31 @@ const DELIVERY_ROUNDING = 500;
         <button class="button button-outline" type="button" id="copy-order">${icon('copy')} Salin template pesan</button>
       </div>
       <p class="muted">Jika WhatsApp tidak terbuka, salin pesannya dan buka chat admin secara manual.</p>
-      ${notice(order.status === 'sent' ? 'Kamu sudah menandai pesan ini sebagai dikirim di perangkat ini.'
-        : 'Setelah menekan Kirim, kamu bisa menandainya di riwayat perangkat ini.', order.status === 'sent' ? 'check' : 'info', 'green')}
+      ${notice(order.status === 'sent' ? 'Pesanan ini sudah ditandai terkirim dan statusnya tersimpan di akunmu.'
+        : 'Setelah menekan Kirim di WhatsApp, tandai pesanan ini agar admin tahu pesan sudah dikirim.', order.status === 'sent' ? 'check' : 'info', 'green')}
       <div class="handoff-footer">
         ${order.status === 'sent' ? '<a class="text-button" href="#riwayat">Lihat Pesanan Saya</a>' : '<button class="text-button" type="button" id="mark-sent">Saya sudah menekan Kirim</button>'}
         <a class="text-button" href="#review/${order.id}">Kembali ke ringkasan</a>
       </div>
     </div>`;
     element('copy-order').addEventListener('click', () => copyMessage(order.message));
-    element('mark-sent')?.addEventListener('click', () => {
+    element('mark-sent')?.addEventListener('click', async event => {
       const markedOrder = { ...order, status: 'sent', markedSentAt: new Date().toISOString() };
-      persist(markedOrder);
-      KampusDatabase.markOrderSent(order.id).then(result => {
-        if (result.configured && result.updated) showToast('Waktu kirim tercatat di riwayat database.');
-      }).catch(() => showToast('Status lokal tersimpan, tetapi database gagal diperbarui.'));
-      handoffView(markedOrder);
-      page.querySelector('.handoff-footer a').focus();
-      showToast('Pesan ditandai sebagai dikirim di perangkat ini.');
+      const button = event.currentTarget;
+      button.disabled = true;
+      button.textContent = 'Menyimpan status…';
+      try {
+        const result = await KampusDatabase.markOrderSent(order.id);
+        if (!result.updated) throw new Error('Status pesanan belum dapat diperbarui. Coba lagi.');
+        persist(markedOrder);
+        handoffView(markedOrder);
+        page.querySelector('.handoff-footer a').focus();
+        showToast('Status terkirim tersimpan di akunmu.');
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = 'Saya sudah menekan Kirim';
+        showToast(error.message || 'Status gagal diperbarui. Periksa koneksi lalu coba lagi.');
+      }
     });
   }
 
@@ -832,44 +1078,45 @@ const DELIVERY_ROUNDING = 500;
     return `<span class="status status-${order.status}">${orderStatus[order.status]}</span>`;
   }
 
-  function historyView() {
-    const orders = list().slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const filtered = orders.filter(order => filter === 'all' || order.status === filter);
-    page.innerHTML = heading('Pesanan Saya', 'Riwayat tersimpan di browser ini. Konfirmasi dan pembaruan pesanan diberikan admin lewat WhatsApp.') +
-      `<div class="history-tools"><label for="history-filter">Status lokal</label>
-        <select id="history-filter">
-          ${Object.entries({ all: 'Semua', ...orderStatus }).map(([key, label]) => `<option value="${key}" ${key === filter ? 'selected' : ''}>${label}</option>`).join('')}
-        </select>
-      </div>
-      ${usingMemory() ? notice('Browser ini tidak dapat menyimpan riwayat. Data yang tampil hanya tersedia selama halaman terbuka.') : ''}
-      ${filtered.length ? `<div class="history-grid">${filtered.map(order => {
-        const service = services[order.service];
-        const items = order.values.parcel || order.items.map(item => item.name).filter(Boolean).join(', ');
-        return `<article class="surface history-card">
-          <div class="history-card-top"><span class="icon-tile ${service.color}">${icon(service.icon)}</span>${badge(order)}</div>
-          <p class="history-meta">${localCode(order)} · ${formatDate(order.createdAt)}</p>
-          <h2>${service.name}</h2>
-          <p class="history-items">${escape(items || 'Detail barang belum diisi')}</p>
-          <p class="history-destination">${icon('pin')} <span>${escape(order.values.destination || 'Tujuan belum diisi')}</span></p>
-          <div class="history-actions">
-            <a class="button button-outline" href="#riwayat/${order.id}">Lihat detail</a>
-            ${order.message ? `<button class="text-button" data-copy="${order.id}" type="button">Salin pesan</button>` : ''}
-            <button class="text-button text-danger" data-delete="${order.id}" type="button">Hapus</button>
-          </div>
-        </article>`;
-      }).join('')}</div>` : `<div class="surface empty">
-        <span class="icon-tile green large">${icon('box')}</span>
-        <h2>${orders.length ? 'Belum ada pesanan dengan status ini.' : 'Belum ada pesanan.'}</h2>
-        <p>${orders.length ? 'Pilih status lain untuk melihat pesananmu.' : 'Mulai dengan memilih layanan yang kamu butuhkan.'}</p>
-        ${orders.length ? '' : '<a class="button button-primary" href="#pesan">Buat Pesanan</a>'}
-      </div>`}
-      <p class="history-footnote">Riwayat dapat hilang jika data browser dihapus. Gunakan chat WhatsApp untuk melihat balasan admin.</p>`;
-
-    element('history-filter').addEventListener('change', event => {
-      filter = event.target.value;
-      historyView();
-      element('history-filter').focus();
-    });
+  async function historyView() {
+    page.innerHTML = heading('Pesanan Saya', 'Pantau perkembangan pesananmu dari akun ini.') +
+      '<div class="surface empty"><p>Memuat pesanan…</p></div>';
+    try {
+      const orders = await KampusDatabase.listOrders();
+      const filtered = orders.filter(order => filter === 'all' || order.status === filter);
+      page.innerHTML = heading('Pesanan Saya', 'Status dan bukti pengantaran tersimpan di akunmu.') +
+        `<div class="history-tools"><label for="history-filter">Filter status</label>
+          <select id="history-filter">
+            ${Object.entries({ all: 'Semua', ...orderStatus }).map(([key, label]) => `<option value="${key}" ${key === filter ? 'selected' : ''}>${label}</option>`).join('')}
+          </select>
+          <button class="button button-outline" type="button" id="refresh-history">Muat ulang</button>
+        </div>
+        ${filtered.length ? `<div class="history-grid">${filtered.map(order => {
+          const service = services[order.service] || { name: 'Pesanan', color: 'blue', icon: 'box' };
+          const items = order.values?.parcel || (order.items || []).map(item => item.name).filter(Boolean).join(', ');
+          return `<article class="surface history-card">
+            <div class="history-card-top"><span class="icon-tile ${service.color}">${icon(service.icon)}</span>${badge(order)}</div>
+            <p class="history-meta">${localCode(order)} · ${formatDate(order.createdAt)}</p>
+            <h2>${escape(service.name)}</h2>
+            <p class="history-items">${escape(items || 'Detail barang belum diisi')}</p>
+            <p class="history-destination">${icon('pin')} <span>${escape(order.values?.destination || 'Tujuan belum diisi')}</span></p>
+            <div class="history-actions"><a class="button button-outline" href="#riwayat/${order.id}">Lihat status &amp; detail</a></div>
+          </article>`;
+        }).join('')}</div>` : `<div class="surface empty">
+          <span class="icon-tile green large">${icon('box')}</span>
+          <h2>${orders.length ? 'Belum ada pesanan dengan status ini.' : 'Belum ada pesanan.'}</h2>
+          <p>${orders.length ? 'Pilih status lain untuk melihat pesananmu.' : 'Pesanan yang dikirim akan tampil di sini.'}</p>
+          ${orders.length ? '' : '<a class="button button-primary" href="#pesan">Buat Pesanan</a>'}
+        </div>`}`;
+      element('history-filter').addEventListener('change', event => {
+        filter = event.target.value;
+        void historyView();
+      });
+      element('refresh-history').addEventListener('click', () => void historyView());
+    } catch (error) {
+      page.innerHTML = heading('Pesanan belum dapat dimuat', 'Pastikan migrasi akun KampusKirim sudah dijalankan di Supabase.') +
+        notice(escape(error.message || 'Terjadi kesalahan saat membaca pesanan.'), 'info');
+    }
   }
 
   function historyDetail(order) {
@@ -885,8 +1132,35 @@ const DELIVERY_ROUNDING = 500;
           : `<a class="button button-primary" href="#whatsapp/${order.id}">Lihat panduan WhatsApp</a>
             <button class="button button-outline" data-copy="${order.id}" type="button">Salin pesan</button>
             <button class="text-button" data-contact type="button">Hubungi Admin</button>`}
-        <button class="text-button text-danger" data-delete="${order.id}" type="button">Hapus pesanan</button>
-      </div>`;
+      </div>
+      ${order.status === 'completed' && order.deliveryProofPath ? '<section class="surface delivery-proof" id="customer-proof"><h2>Foto bukti pengantaran</h2><p>Memuat foto…</p></section>' : ''}`;
+    if (order.status === 'completed' && order.deliveryProofPath) {
+      KampusDatabase.proofUrl(order.deliveryProofPath).then(url => {
+        const proof = element('customer-proof');
+        if (!proof) return;
+        const image = document.createElement('img');
+        image.className = 'proof-image';
+        image.src = url;
+        image.alt = 'Foto bukti pengantaran ' + localCode(order);
+        proof.replaceChildren(Object.assign(document.createElement('h2'), { textContent: 'Foto bukti pengantaran' }), image);
+      }).catch(() => {
+        const proof = element('customer-proof');
+        if (proof) proof.innerHTML = '<h2>Foto bukti pengantaran</h2><p>Foto bukti belum dapat dibuka.</p>';
+      });
+    }
+  }
+
+  async function customerOrderDetail(orderId) {
+    page.innerHTML = heading('Detail pesanan', 'Memuat status terbaru…') +
+      '<div class="surface empty"><p>Memuat pesanan…</p></div>';
+    try {
+      const orders = await KampusDatabase.listOrders();
+      const order = orders.find(item => item.id === orderId);
+      if (order) historyDetail(order);
+      else missing();
+    } catch (error) {
+      page.innerHTML = heading('Detail pesanan belum dapat dimuat') + notice(escape(error.message), 'info');
+    }
   }
 
   const questions = [
@@ -914,7 +1188,7 @@ const DELIVERY_ROUNDING = 500;
           <button class="button button-primary" type="button" data-contact>Hubungi Admin</button>
         </aside>
       </div>
-      ${notice('Formulir menyimpan draf dan riwayat di browser ini. Saat kamu mengirim pesan di WhatsApp, detail pesanan dibagikan ke admin pilihanmu.', 'info')}`;
+      ${notice('Pesanan yang dikirim tersimpan di akunmu agar statusnya bisa dipantau. Detail kontak dan alamat diteruskan kepada admin yang kamu pilih.', 'info')}`;
   }
 
   function missing() {
@@ -923,17 +1197,29 @@ const DELIVERY_ROUNDING = 500;
   }
 
   function render(moveFocus = true) {
-    const [route, key, id] = location.hash.slice(1).split('/');
-    const section = route === 'riwayat' || route === 'bantuan' ? route :
+    let [route, key, id] = location.hash.slice(1).split('/');
+    const auth = KampusDatabase.getAuthState();
+    if (['form', 'review', 'whatsapp', 'riwayat', 'admin'].includes(route) && !auth.user) {
+      authReturnRoute = location.hash.slice(1);
+      route = 'login';
+      key = '';
+      id = '';
+    }
+    const section = ['riwayat', 'bantuan', 'admin', 'akun', 'login', 'register'].includes(route) ?
+      (['login', 'register'].includes(route) ? 'akun' : route) :
       ['pesan', 'form', 'review', 'whatsapp'].includes(route) ? 'pesan' : 'beranda';
-    const title = navigation.find(entry => entry[0] === section)[2];
+    const navItems = navigationItems();
+    const title = navItems.find(entry => entry[0] === section)?.[2] || 'Beranda';
     element('page-label').textContent = title;
     document.title = title + ' | KampusKirim';
-    element('navigation').innerHTML = navigation.map(([link, glyph, label]) =>
+    element('navigation').innerHTML = navItems.map(([link, glyph, label]) =>
       `<a href="#${link}" ${link === section ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${label}</span></a>`).join('');
     if (drawerOpen) setDrawer(false, false);
 
-    if (route === 'form' && Object.hasOwn(services, key)) {
+    if (route === 'login' || route === 'register') authView(route);
+    else if (route === 'akun') accountView();
+    else if (route === 'admin') void adminDashboardView();
+    else if (route === 'form' && Object.hasOwn(services, key)) {
       const existing = id ? get(id) : list().find(order => order.service === key && order.status === 'draft');
       if (id && existing?.service !== key) missing();
       else if (existing && existing.status !== 'draft') {
@@ -951,9 +1237,8 @@ const DELIVERY_ROUNDING = 500;
       if (order?.message) handoffView(order);
       else missing();
     } else if (route === 'riwayat') {
-      if (!key) historyView();
-      else if (get(key)) historyDetail(get(key));
-      else missing();
+      if (!key) void historyView();
+      else void customerOrderDetail(key);
     } else if (route === 'bantuan') page.innerHTML = help(key === 'area');
     else if (section === 'pesan') page.innerHTML = servicePicker();
     else page.innerHTML = home();
@@ -969,15 +1254,94 @@ const DELIVERY_ROUNDING = 500;
   page.addEventListener('click', event => {
     const copy = event.target.closest('[data-copy]');
     const deleteButton = event.target.closest('[data-delete]');
+    const signOutButton = event.target.closest('#sign-out');
+    const filterButton = event.target.closest('[data-admin-filter]');
+    const nextStatusButton = event.target.closest('[data-admin-next]');
+    const completeButton = event.target.closest('[data-complete-order]');
+    const proofButton = event.target.closest('[data-view-proof]');
     if (copy) {
       const order = get(copy.dataset.copy);
       if (order?.message) copyMessage(order.message);
     }
+    if (signOutButton) {
+      signOutButton.disabled = true;
+      KampusDatabase.signOut().then(() => {
+        showToast('Kamu sudah keluar.');
+        go('beranda');
+      }).catch(error => showToast(error.message || 'Tidak dapat keluar dari akun.'));
+    }
+    if (filterButton) {
+      adminFilter = filterButton.dataset.adminFilter;
+      void adminDashboardView();
+    }
+    if (nextStatusButton) {
+      const { orderId, adminNext } = nextStatusButton.dataset;
+      nextStatusButton.disabled = true;
+      nextStatusButton.textContent = 'Memperbarui…';
+      KampusDatabase.setOrderStatus(orderId, adminNext).then(() => {
+        showToast('Status pesanan diperbarui.');
+        return adminDashboardView();
+      }).catch(error => {
+        nextStatusButton.disabled = false;
+        nextStatusButton.textContent = adminNext === 'accepted' ? 'Terima pesanan' : 'Mulai proses';
+        showToast(error.message || 'Status pesanan gagal diperbarui.');
+      });
+    }
+    if (completeButton) {
+      const orderId = completeButton.dataset.completeOrder;
+      const pending = proofFiles.get(orderId);
+      if (!pending?.file) {
+        showToast('Ambil foto bukti pengantaran terlebih dahulu.');
+        return;
+      }
+      completeButton.disabled = true;
+      completeButton.textContent = 'Mengunggah foto…';
+      void (async () => {
+        let uploadedPath = '';
+        try {
+          const compressed = await compressProofPhoto(pending.file);
+          uploadedPath = await KampusDatabase.uploadProof(orderId, compressed);
+          await KampusDatabase.setOrderStatus(orderId, 'completed', uploadedPath);
+          proofFiles.delete(orderId);
+          showToast('Pesanan selesai dan foto bukti tersimpan.');
+          await adminDashboardView();
+        } catch (error) {
+          if (uploadedPath) await KampusDatabase.deleteProof(uploadedPath).catch(() => {});
+          completeButton.disabled = false;
+          completeButton.textContent = 'Foto & selesaikan';
+          showToast(error.message || 'Foto atau status pesanan gagal disimpan.');
+        }
+      })();
+    }
+    if (proofButton) void showDeliveryProof(proofButton.dataset.viewProof, proofButton.dataset.proofPath, proofButton);
     if (deleteButton) {
       deleteId = deleteButton.dataset.delete;
       deleteDialog.returnValue = '';
       deleteDialog.showModal();
     }
+  });
+  page.addEventListener('change', event => {
+    const input = event.target.closest('[data-proof-input]');
+    if (!input) return;
+    const orderId = input.dataset.proofInput;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Pilih foto dari kamera atau galeri.');
+      input.value = '';
+      return;
+    }
+    const previous = proofFiles.get(orderId);
+    if (previous?.previewUrl) URL.revokeObjectURL(previous.previewUrl);
+    const previewUrl = URL.createObjectURL(file);
+    proofFiles.set(orderId, { file, previewUrl });
+    const preview = element('proof-preview-' + orderId);
+    const complete = page.querySelector(`[data-complete-order="${orderId}"]`);
+    if (preview) {
+      preview.src = previewUrl;
+      preview.hidden = false;
+    }
+    if (complete) complete.disabled = false;
   });
   deleteDialog.addEventListener('close', () => {
     if (deleteDialog.returnValue === 'delete' && deleteId) {
@@ -994,4 +1358,5 @@ const DELIVERY_ROUNDING = 500;
   });
   setDrawer(false, false);
   render(false);
+  KampusDatabase.initialize().then(() => render(false));
 })();
